@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include "MedianDistanceSensor.h"
 #include "LevelCalculator.h"
+#include "HysteresisAlarm.h"
 #include "GpioOutput.h"
 
 #ifdef USE_FAKE_SENSOR
@@ -20,8 +21,9 @@ constexpr uint8_t PIN_ALARM_LED = 27;
 constexpr float TANK_EMPTY_DISTANCE_CM = 150.0f;
 constexpr float TANK_FULL_DISTANCE_CM = 30.0f;
 
-// Alarme de nível alto: liga quando o nível chega a este valor (%).
+// Alarme de nível alto com histerese: liga em 90 % e só desliga em 85 %.
 constexpr float ALARM_ON_PERCENT = 90.0f;
+constexpr float ALARM_OFF_PERCENT = 85.0f;
 
 // Filtro: 5 medições por leitura, 60 ms entre elas, mínimo de 3 válidas.
 constexpr uint8_t FILTER_SAMPLES = 5;
@@ -68,6 +70,28 @@ const float FAKE_SCRIPT[] = {
     59,
     60,
     60,
+    // Grupos 7 a 10: nível oscilando em volta do limite de 90 %
+    // (41 cm = ~91 % e 43 cm = ~89 %), como numa superfície com ondas.
+    41,
+    41,
+    41,
+    41,
+    41,
+    43,
+    43,
+    43,
+    43,
+    43,
+    41,
+    41,
+    41,
+    41,
+    41,
+    43,
+    43,
+    43,
+    43,
+    43,
 };
 FakeDistanceSensor rawSensor(FAKE_SCRIPT, sizeof(FAKE_SCRIPT) / sizeof(FAKE_SCRIPT[0]));
 #else
@@ -80,8 +104,9 @@ IDistanceSensor &sensor = filteredSensor;
 
 LevelCalculator level(TankCalibration{TANK_EMPTY_DISTANCE_CM, TANK_FULL_DISTANCE_CM});
 
-// Saída do alarme de nível. Hoje é um LED; amanhã pode ser outro componente.
+// Regra do alarme (com histerese) e saída física dele.
 // Atenção: o nome "alarm" não serve, pois já existe na biblioteca C do sistema.
+HysteresisAlarm highLevelRule(ALARM_ON_PERCENT, ALARM_OFF_PERCENT);
 GpioOutput alarmLed(PIN_ALARM_LED);
 IOutput &levelAlarmOutput = alarmLed;
 
@@ -91,7 +116,7 @@ void setup()
     sensor.begin();
     levelAlarmOutput.begin();
 
-    Serial.println("Cota - Passo 4: LED de alarme de nível alto");
+    Serial.println("Cota - Passo 5: alarme de nível alto com histerese (liga 90 %, desliga 85 %)");
 }
 
 void loop()
@@ -106,7 +131,7 @@ void loop()
     else
     {
         float percent = level.percentFromDistance(reading.distanceCm);
-        levelAlarmOutput.set(percent >= ALARM_ON_PERCENT);
+        levelAlarmOutput.set(highLevelRule.update(percent));
 
         Serial.printf("distância: %.1f cm | nível: %.0f %% | alarme: %s\r\n",
                       reading.distanceCm, percent,
