@@ -18,6 +18,24 @@
             "attrs": {
                 "distance": "100"
             }
+        },
+        {
+            "type": "wokwi-resistor",
+            "id": "r1",
+            "top": -60,
+            "left": 220,
+            "attrs": {
+                "value": "220"
+            }
+        },
+        {
+            "type": "wokwi-led",
+            "id": "led1",
+            "top": -110,
+            "left": 300,
+            "attrs": {
+                "color": "red"
+            }
         }
     ],
     "connections": [
@@ -49,6 +67,30 @@
             "ultrasonic1:ECHO",
             "esp:D26",
             "green",
+            [
+                "v0"
+            ]
+        ],
+        [
+            "esp:D27",
+            "r1:1",
+            "green",
+            [
+                "v0"
+            ]
+        ],
+        [
+            "r1:2",
+            "led1:A",
+            "green",
+            [
+                "v0"
+            ]
+        ],
+        [
+            "led1:C",
+            "esp:GND.1",
+            "black",
             [
                 "v0"
             ]
