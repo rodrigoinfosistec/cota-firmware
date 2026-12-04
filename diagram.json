@@ -36,6 +36,15 @@
             "attrs": {
                 "color": "red"
             }
+        },
+        {
+            "type": "wokwi-buzzer",
+            "id": "bz1",
+            "top": -110,
+            "left": 400,
+            "attrs": {
+                "volume": "0.5"
+            }
         }
     ],
     "connections": [
@@ -89,6 +98,22 @@
         ],
         [
             "led1:C",
+            "esp:GND.1",
+            "black",
+            [
+                "v0"
+            ]
+        ],
+        [
+            "esp:D32",
+            "bz1:2",
+            "orange",
+            [
+                "v0"
+            ]
+        ],
+        [
+            "bz1:1",
             "esp:GND.1",
             "black",
             [

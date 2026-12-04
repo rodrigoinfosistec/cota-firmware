@@ -2,6 +2,7 @@
 #include "DistanceSampler.h"
 #include "LevelCalculator.h"
 #include "HysteresisAlarm.h"
+#include "BeepPattern.h"
 #include "GpioOutput.h"
 
 #ifdef USE_FAKE_SENSOR
@@ -15,6 +16,7 @@
 constexpr uint8_t PIN_TRIG = 25;
 constexpr uint8_t PIN_ECHO = 26;
 constexpr uint8_t PIN_ALARM_LED = 27;
+constexpr uint8_t PIN_BUZZER = 32;
 
 // Calibração PROVISÓRIA (simulação). No hardware real será medida com régua
 // e guardada na memória do ESP32 (NVS).
@@ -24,6 +26,10 @@ constexpr float TANK_FULL_DISTANCE_CM = 30.0f;
 // Alarme de nível alto com histerese: liga em 90 % e só desliga em 85 %.
 constexpr float ALARM_ON_PERCENT = 90.0f;
 constexpr float ALARM_OFF_PERCENT = 85.0f;
+
+// Padrão do buzzer enquanto o alarme está ativo: 200 ms ligado, 800 ms desligado.
+constexpr uint16_t BEEP_ON_MS = 200;
+constexpr uint16_t BEEP_OFF_MS = 800;
 
 // Amostragem: 5 medições por leitura, 60 ms entre elas, mínimo de 3 válidas,
 // e uma nova leitura filtrada a cada 500 ms.
@@ -106,30 +112,41 @@ DistanceSampler sampler(rawSensor, FILTER_SAMPLES, SAMPLE_INTERVAL_MS,
 
 LevelCalculator level(TankCalibration{TANK_EMPTY_DISTANCE_CM, TANK_FULL_DISTANCE_CM});
 
-// Regra do alarme (com histerese) e saída física dele.
+// Regra do alarme (com histerese) e o estado dela. A regra manda nas saídas.
 // Atenção: o nome "alarm" não serve, pois já existe na biblioteca C do sistema.
 HysteresisAlarm highLevelRule(ALARM_ON_PERCENT, ALARM_OFF_PERCENT);
+bool levelAlarmActive = false;
+
+// Saídas físicas: LED (aceso o tempo todo) e buzzer (em bipes).
 GpioOutput alarmLed(PIN_ALARM_LED);
 IOutput &levelAlarmOutput = alarmLed;
+GpioOutput buzzer(PIN_BUZZER);
+IOutput &buzzerOutput = buzzer;
+BeepPattern beepPattern(BEEP_ON_MS, BEEP_OFF_MS);
 
 // Conta quantas voltas o loop deu entre duas leituras (prova de que não trava).
 uint32_t loopTurns = 0;
+
+// Para registrar no terminal cada mudança do buzzer (prova do padrão de bipes).
+bool lastBuzzerOn = false;
 
 void setup()
 {
     Serial.begin(115200);
     sampler.begin();
     levelAlarmOutput.begin();
+    buzzerOutput.begin();
 
-    Serial.println("Cota - Passo 6: loop sem bloqueio");
+    Serial.println("Cota - Passo 7: buzzer com padrao de bipes");
 }
 
 void loop()
 {
     loopTurns++;
+    uint32_t nowMs = millis();
 
     // A cada volta, o amostrador decide sozinho se já é hora de medir.
-    sampler.update(millis());
+    sampler.update(nowMs);
 
     if (sampler.hasNewReading())
     {
@@ -144,18 +161,29 @@ void loop()
         else
         {
             float percent = level.percentFromDistance(reading.distanceCm);
-            levelAlarmOutput.set(highLevelRule.update(percent));
+            levelAlarmActive = highLevelRule.update(percent);
+            levelAlarmOutput.set(levelAlarmActive);
 
             Serial.printf("distância: %.1f cm | nível: %.0f %% | alarme: %s | voltas do loop: %lu\r\n",
                           reading.distanceCm, percent,
-                          levelAlarmOutput.isOn() ? "LIGADO" : "desligado",
+                          levelAlarmActive ? "LIGADO" : "desligado",
                           static_cast<unsigned long>(loopTurns));
         }
 
         loopTurns = 0;
     }
 
+    // Todo giro do loop: o padrão de bipes decide se o buzzer está ligado agora.
+    buzzerOutput.set(beepPattern.update(levelAlarmActive, nowMs));
+
+    if (buzzerOutput.isOn() != lastBuzzerOn)
+    {
+        lastBuzzerOn = buzzerOutput.isOn();
+        Serial.printf("  buzzer: %s (t=%lu ms)\r\n", lastBuzzerOn ? "LIGADO" : "desligado",
+                      static_cast<unsigned long>(nowMs));
+    }
+
     // Cede a CPU por 1 ms para não girar à toa. O loop continua rodando centenas
-    // de vezes por segundo, então buzzer e botão (próximos passos) terão a vez.
+    // de vezes por segundo, então o buzzer e o botão (próximos passos) terão a vez.
     delay(1);
 }
