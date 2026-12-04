@@ -1,5 +1,5 @@
 #include <Arduino.h>
-#include "MedianDistanceSensor.h"
+#include "DistanceSampler.h"
 #include "LevelCalculator.h"
 #include "HysteresisAlarm.h"
 #include "GpioOutput.h"
@@ -25,10 +25,12 @@ constexpr float TANK_FULL_DISTANCE_CM = 30.0f;
 constexpr float ALARM_ON_PERCENT = 90.0f;
 constexpr float ALARM_OFF_PERCENT = 85.0f;
 
-// Filtro: 5 medições por leitura, 60 ms entre elas, mínimo de 3 válidas.
+// Amostragem: 5 medições por leitura, 60 ms entre elas, mínimo de 3 válidas,
+// e uma nova leitura filtrada a cada 500 ms.
 constexpr uint8_t FILTER_SAMPLES = 5;
-constexpr uint16_t FILTER_INTERVAL_MS = 60;
+constexpr uint16_t SAMPLE_INTERVAL_MS = 60;
 constexpr uint8_t FILTER_MIN_VALID = 3;
+constexpr uint16_t READING_PERIOD_MS = 500;
 
 #ifdef USE_FAKE_SENSOR
 // Cada grupo de 5 valores é consumido por UMA leitura filtrada (FILTER_SAMPLES = 5).
@@ -98,9 +100,9 @@ FakeDistanceSensor rawSensor(FAKE_SCRIPT, sizeof(FAKE_SCRIPT) / sizeof(FAKE_SCRI
 HcSr04Sensor rawSensor(PIN_TRIG, PIN_ECHO);
 #endif
 
-// Filtro por cima do sensor (real ou falso). O resto do código não sabe qual é.
-MedianDistanceSensor filteredSensor(rawSensor, FILTER_SAMPLES, FILTER_INTERVAL_MS, FILTER_MIN_VALID);
-IDistanceSensor &sensor = filteredSensor;
+// Amostrador não bloqueante por cima do sensor (real ou falso).
+DistanceSampler sampler(rawSensor, FILTER_SAMPLES, SAMPLE_INTERVAL_MS,
+                        FILTER_MIN_VALID, READING_PERIOD_MS);
 
 LevelCalculator level(TankCalibration{TANK_EMPTY_DISTANCE_CM, TANK_FULL_DISTANCE_CM});
 
@@ -110,34 +112,50 @@ HysteresisAlarm highLevelRule(ALARM_ON_PERCENT, ALARM_OFF_PERCENT);
 GpioOutput alarmLed(PIN_ALARM_LED);
 IOutput &levelAlarmOutput = alarmLed;
 
+// Conta quantas voltas o loop deu entre duas leituras (prova de que não trava).
+uint32_t loopTurns = 0;
+
 void setup()
 {
     Serial.begin(115200);
-    sensor.begin();
+    sampler.begin();
     levelAlarmOutput.begin();
 
-    Serial.println("Cota - Passo 5: alarme de nível alto com histerese (liga 90 %, desliga 85 %)");
+    Serial.println("Cota - Passo 6: loop sem bloqueio");
 }
 
 void loop()
 {
-    DistanceReading reading = sensor.read();
+    loopTurns++;
 
-    if (!reading.valid)
+    // A cada volta, o amostrador decide sozinho se já é hora de medir.
+    sampler.update(millis());
+
+    if (sampler.hasNewReading())
     {
-        // Sem leitura confiável: mantém o último estado do alarme (por enquanto).
-        Serial.println("Leitura inválida (sensor sem resposta)");
-    }
-    else
-    {
-        float percent = level.percentFromDistance(reading.distanceCm);
-        levelAlarmOutput.set(highLevelRule.update(percent));
+        DistanceReading reading = sampler.takeReading();
 
-        Serial.printf("distância: %.1f cm | nível: %.0f %% | alarme: %s\r\n",
-                      reading.distanceCm, percent,
-                      levelAlarmOutput.isOn() ? "LIGADO" : "desligado");
+        if (!reading.valid)
+        {
+            // Sem leitura confiável: mantém o último estado do alarme (por enquanto).
+            Serial.printf("Leitura inválida (sensor sem resposta) | voltas do loop: %lu\r\n",
+                          static_cast<unsigned long>(loopTurns));
+        }
+        else
+        {
+            float percent = level.percentFromDistance(reading.distanceCm);
+            levelAlarmOutput.set(highLevelRule.update(percent));
+
+            Serial.printf("distância: %.1f cm | nível: %.0f %% | alarme: %s | voltas do loop: %lu\r\n",
+                          reading.distanceCm, percent,
+                          levelAlarmOutput.isOn() ? "LIGADO" : "desligado",
+                          static_cast<unsigned long>(loopTurns));
+        }
+
+        loopTurns = 0;
     }
 
-    // delay() proposital, só por enquanto. Vamos eliminá-lo mais adiante.
-    delay(500);
+    // Cede a CPU por 1 ms para não girar à toa. O loop continua rodando centenas
+    // de vezes por segundo, então buzzer e botão (próximos passos) terão a vez.
+    delay(1);
 }
